@@ -2717,6 +2717,17 @@
             <button class="guide-close" id="changelogClose" title="关闭">✕</button>
         </div>
         <div class="guide-body" id="changelogBody">
+            <h2>v1.9.7 · 2026-11-15</h2>
+            <ul>
+                <li>新增：支持填写「备用地址」，直连不通时自动改走备用通道，登录更稳</li>
+            </ul>
+
+            <h2>v1.9.6 · 2026-11-15</h2>
+            <ul>
+                <li>优化：登录或同步失败时不再显示英文报错，改成中文说明并告诉你怎么处理</li>
+                <li>优化：网络很慢时最多等 15 秒就给出提示，不再一直转圈</li>
+            </ul>
+
             <h2>v1.9.5 · 2026-11-04</h2>
             <ul>
                 <li>修复：省钱卡部分月份算出离谱金额</li>
@@ -3195,7 +3206,7 @@
         // ================================================================
         // 旧版本用过的键名，登录后可作为「旧数据」导入
         // 应用版本号：升级时只改这一处
-        const APP_VERSION = 'v1.9.5';
+        const APP_VERSION = 'v1.9.7';
 
         const LEGACY_KEY = 'hybrid_energy_records';
 
@@ -6399,9 +6410,9 @@
             }, 320);
         });
     </script>
-    <script src="./guide.js?v=195"></script>
-    <script src="./vehicles.js?v=195"></script>
-    <script src="./supabase-sync.js?v=195"></script>
+    <script src="./guide.js?v=197"></script>
+    <script src="./vehicles.js?v=197"></script>
+    <script src="./supabase-sync.js?v=197"></script>
 
     <!-- ===== 首次使用：连接 Supabase ===== -->
     <div class="login-screen hidden" id="setupScreen">
@@ -6418,6 +6429,11 @@
                 <label for="setupKey">匿名 Key anon public</label>
                 <input id="setupKey" type="text" placeholder="eyJhbGciOiJIUzI1NiIs..." autocapitalize="none" spellcheck="false" />
             </div>
+            <div class="field">
+                <label for="setupAlt">备用地址（选填）</label>
+                <input id="setupAlt" type="url" placeholder="https://xxxx.workers.dev" autocapitalize="none" spellcheck="false" />
+            </div>
+            <div class="login-sub" style="margin-top:-6px;font-size:12px;">直连不上时自动改走备用地址，填了更稳；不知道就留空</div>
 
             <div class="login-error" id="setupError"></div>
             <button class="login-submit" id="setupSave">连接并保存</button>

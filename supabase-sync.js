@@ -11,9 +11,11 @@
 
     const URL_KEY = 'sb_url';
     const KEY_KEY = 'sb_key';
+    const ALT_KEY = 'sb_url_alt';     // 备用地址（中转站），选填
+    const LINE_KEY = 'sb_active';     // 'alt' 表示当前走备用地址
     const SESSION_KEY = 'sb_session';
 
-    const CFG = { url: '', key: '' };
+    const CFG = { url: '', alt: '', key: '' };
     const SESSION = { access: '', refresh: '', expiresAt: 0, user: null };
 
     let syncing = false;
@@ -30,21 +32,101 @@
     // ───────────────────────── 配置 ─────────────────────────
     function loadCfg() {
         CFG.url = (localStorage.getItem(URL_KEY) || '').trim().replace(/\/+$/, '');
+        CFG.alt = (localStorage.getItem(ALT_KEY) || '').trim().replace(/\/+$/, '');
         CFG.key = (localStorage.getItem(KEY_KEY) || '').trim();
     }
 
-    function saveCfg(url, key) {
+    function saveCfg(url, key, alt) {
         CFG.url = String(url || '').trim().replace(/\/+$/, '');
         CFG.key = String(key || '').trim();
+        if (alt !== undefined) CFG.alt = String(alt || '').trim().replace(/\/+$/, '');
         localStorage.setItem(URL_KEY, CFG.url);
         localStorage.setItem(KEY_KEY, CFG.key);
+        localStorage.setItem(ALT_KEY, CFG.alt || '');
+        if (!CFG.alt) localStorage.removeItem(LINE_KEY);
     }
 
     const hasCfg = () => !!(CFG.url && CFG.key);
 
+    // ── 线路：默认直连，直连不通时自动改走备用地址（中转站） ──
+    const usingAlt = () => localStorage.getItem(LINE_KEY) === 'alt';
+    function setLine(alt) {
+        if (alt) localStorage.setItem(LINE_KEY, 'alt');
+        else localStorage.removeItem(LINE_KEY);
+    }
+    /** 备用地址：优先用内存里的，没有就现读一次（用户刚填完也能立刻生效） */
+    function altUrl() {
+        return CFG.alt || (localStorage.getItem(ALT_KEY) || '').trim().replace(/\/+$/, '');
+    }
+    /** 当前应该用哪个根地址 */
+    function baseUrl() {
+        const a = altUrl();
+        return (usingAlt() && a) ? a : CFG.url;
+    }
+    /** 另一个可用的根地址（没有就返回空） */
+    function otherUrl() {
+        const a = altUrl();
+        return (usingAlt() && a) ? CFG.url : a;
+    }
+
     // ───────────────────────── 请求 ─────────────────────────
+    // 手机网络（尤其国内访问 *supabase.co）偶尔会被挡或非常慢，
+    // 浏览器原生只会抛一句英文「Failed to fetch」，用户完全看不懂。
+    const REQ_TIMEOUT = 15000;
+
+    function isNetError(e) {
+        const m = String((e && e.message) || e || '');
+        return /Failed to fetch|NetworkError|load failed|Network request failed|fetch failed|AbortError|timed out|timeout|ECONNRESET|ENOTFOUND/i.test(m);
+    }
+
+    /** 把底层错误翻成中文，并给出能照做的下一步 */
+    function describeError(e) {
+        const m = String((e && e.message) || e || '').trim();
+        if (/AbortError|timed out|timeout/i.test(m)) {
+            return '服务器长时间没响应（网络太慢或中断）。请稍后重试，或换个网络再试。';
+        }
+        if (isNetError(e)) {
+            return '连不上服务器。可能是当前网络访问不了服务器：请切换 Wi-Fi / 手机流量后再试一次。';
+        }
+        return m || '操作失败，请稍后再试';
+    }
+
+    /** 带超时的 fetch：手机上网络差时不会一直转圈 */
+    async function fetchWithTimeout(url, opts) {
+        if (typeof AbortController !== 'function') return fetch(url, opts);
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => { try { ctrl.abort(); } catch (e) { /* 忽略 */ } }, REQ_TIMEOUT);
+        try {
+            return await fetch(url, Object.assign({}, opts, { signal: ctrl.signal }));
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
     async function rawFetch(path, opts) {
-        const res = await fetch(CFG.url + path, opts);
+        const base = baseUrl();
+        let res;
+        try {
+            res = await fetchWithTimeout(base + path, opts);
+        } catch (e) {
+            if (!isNetError(e)) throw e;
+            // 直连不通 → 如果配了备用地址，自动换线重试一次（换线后记住选择）
+            const backup = otherUrl();
+            if (backup && backup !== base) {
+                try {
+                    res = await fetchWithTimeout(backup + path, opts);
+                    setLine(backup === CFG.alt);
+                    if (typeof window.__onLineChanged === 'function') window.__onLineChanged();
+                } catch (e2) {
+                    setLine(false);
+                    throw e2;
+                }
+            } else {
+                const method = String((opts && opts.method) || 'GET').toUpperCase();
+                if (method !== 'GET') throw e;
+                res = await fetchWithTimeout(base + path, opts);
+            }
+        }
         const text = await res.text();
         let data = null;
         try { data = text ? JSON.parse(text) : null; } catch (e) { data = text; }
@@ -422,7 +504,7 @@
                 setStatus('offline', '离线，联网后自动同步');
             } else {
                 setStatus('error', '同步失败');
-                if (opts && opts.manual) toast('同步失败：' + (e.message || '网络异常'), 2600);
+                if (opts && opts.manual) toast('同步失败：' + describeError(e), 3000);
                 console.warn('[sync]', e);
             }
         } finally {
@@ -481,6 +563,7 @@
         byId('loginScreen').classList.add('hidden');
         byId('setupUrl').value = CFG.url || '';
         byId('setupKey').value = CFG.key || '';
+        if (byId('setupAlt')) byId('setupAlt').value = CFG.alt || '';
     }
 
     function hideSetup() {
@@ -490,6 +573,7 @@
     async function saveSetup() {
         const url = byId('setupUrl').value.trim().replace(/\/+$/, '');
         const key = byId('setupKey').value.trim();
+        const alt = (byId('setupAlt') ? byId('setupAlt').value : '').trim().replace(/\/+$/, '');
         const errEl = byId('setupError');
         const btn = byId('setupSave');
 
@@ -502,12 +586,16 @@
             errEl.textContent = 'Key 看起来不完整（anon public key 是一长串）';
             return;
         }
+        if (alt && !/^https?:\/\/[^\s/]+$/i.test(alt)) {
+            errEl.textContent = '备用地址应形如 https://xxxx.workers.dev（也可以留空）';
+            return;
+        }
 
         btn.disabled = true;
         btn.textContent = '连接中…';
         try {
             // ① 只校验「地址 + Key 是否有效」：/auth/v1/settings 是公开端点，不涉及表权限
-            const settingsRes = await fetch(url + '/auth/v1/settings', {
+            const settingsRes = await fetchWithTimeout(url + '/auth/v1/settings', {
                 headers: { apikey: key },
             });
             if (settingsRes.status === 401 || settingsRes.status === 403) {
@@ -518,14 +606,15 @@
 
             // ② 再看表建没建。注意：表已经开了行级权限时，匿名读会被拒绝（401/403），
             //    这是正常且安全的表现，不能当成错误；只有 404 才说明表不存在。
-            const tableRes = await fetch(url + '/rest/v1/records?select=id&limit=1', {
+            const tableRes = await fetchWithTimeout(url + '/rest/v1/records?select=id&limit=1', {
                 headers: { apikey: key },
             });
             if (tableRes.status === 404) {
                 throw new Error('连上了，但没找到 records 表 —— schema.sql 还没执行或没跑成功');
             }
 
-            saveCfg(url, key);
+            saveCfg(url, key, alt);
+        setLine(false);
             hideSetup();
             showLogin('login');
             if (settings && settings.mailer_autoconfirm === false) {
@@ -534,9 +623,9 @@
                 toast('服务器已连接');
             }
         } catch (e) {
-            errEl.textContent = /Failed to fetch|NetworkError|load failed/i.test(e.message)
-                ? '连不上：检查地址是否填错、或网络是否被挡'
-                : (e.message || '连接失败');
+            errEl.textContent = isNetError(e)
+                ? '连不上：请检查地址有没有填错，或换个网络（Wi-Fi / 手机流量）再试'
+                : describeError(e);
         } finally {
             btn.disabled = false;
             btn.textContent = '连接并保存';
@@ -622,7 +711,7 @@
             if (/already registered|already exists|User already/i.test(m)) authError('这个账号已存在，直接「登录」即可');
             else if (/Invalid login credentials/i.test(m)) authError('账号或密码不正确');
             else if (/Password should be at least/i.test(m)) authError('密码太短（Supabase 要求至少 6 位）');
-            else authError(m || '操作失败，请稍后再试');
+            else authError(describeError(e));
         } finally {
             btn.disabled = false;
             btn.textContent = original;
